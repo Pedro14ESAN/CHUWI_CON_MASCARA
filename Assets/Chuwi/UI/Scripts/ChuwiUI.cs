@@ -80,6 +80,22 @@ public sealed class ChuwiUI : MonoBehaviour
     readonly List<(Button b, Image img, Text txt, int idx)> guideTabs = new List<(Button, Image, Text, int)>();
     static readonly Color NavyDeep = Hex("0B1530");
     Sprite sPortada;
+    // Facultades, colores por tipo de programa y tarjeta seleccionada
+    static readonly Color CIntercambio = Hex("2D5BD7"), CMaestria = Hex("6A3FB5"), CCortos = Hex("0E8A7E"), TagBg = Hex("E9ECF2");
+    string facFilter = "", regFac = "";
+    RectTransform regScale, regCard;
+    readonly List<(Image bg, Text txt, Image dot, string key)> regFacOpts = new List<(Image, Text, Image, string)>();
+    // Explicación de las estrellas
+    CanvasGroup starsHelp; RectTransform starsHelpScale, starsHelpBar; Text starsHelpCount, starsHelpNext;
+    readonly Image[] starsHelpImgs = new Image[ChuwiProgreso.MaxEstrellas];
+    sealed class ItemView
+    {
+        public RectTransform rt; public CanvasGroup cg; public Image bg, border, circle, icon, tagBg; public Text tagTxt;
+        public Color baseBg, strong; public string title;
+        public readonly List<(Text t, Color c)> texts = new List<(Text, Color)>();
+    }
+    readonly Dictionary<RectTransform, List<ItemView>> itemViews = new Dictionary<RectTransform, List<ItemView>>();
+    readonly Dictionary<RectTransform, ItemView> itemSelected = new Dictionary<RectTransform, ItemView>();
 
     // ======================================================================
     void Awake()
@@ -247,9 +263,10 @@ public sealed class ChuwiUI : MonoBehaviour
     {
         registerOpen = true;
         inCode.text = ChuwiProgreso.UltimoCodigo; inName.text = ChuwiProgreso.UltimoNombre;
+        regFac = ChuwiProgreso.UltimaFacultad; PaintRegFac();
         regError.text = "";
         register.alpha = 1; register.blocksRaycasts = true; register.interactable = true;
-        StartCoroutine(PopIn((RectTransform)register.transform.GetChild(1)));
+        StartCoroutine(PopIn(regCard));
     }
 
     void CloseRegister()
@@ -263,13 +280,16 @@ public sealed class ChuwiUI : MonoBehaviour
         string code = inCode.text.Trim(), name = inName.text.Trim();
         if (code.Length < 3) { regError.text = "Escribe tu código de alumno."; return; }
         if (name.Length < 2) { regError.text = "Escribe tu nombre."; return; }
-        var a = ChuwiProgreso.Registrar(code, name);
+        if (ChuwiDestinos.GetFacultad(regFac) == null) { regError.text = "Elige tu facultad."; return; }
+        var a = ChuwiProgreso.Registrar(code, name, regFac);
+        facFilter = a.facultad; // los programas se muestran primero para su facultad
         CloseRegister();
         BeginExplore();
         RefreshStars();
         string first = a.nombre.Split(' ')[0];
         SetBubble(a.paises.Count == 0 ? "¡Hola, " + first + "! Explora países y gana estrellas."
             : "¡Hola de nuevo, " + first + "! Tienes " + a.Estrellas() + " de 5 estrellas.", 5f);
+        if (!a.vioEstrellas) OpenStarsHelp(true); // la primera vez se explica cómo funcionan las estrellas
     }
 
     void BeginExplore()
@@ -316,12 +336,20 @@ public sealed class ChuwiUI : MonoBehaviour
         BuildTabs(info);
         FillInfo(info);
         state = State.Info; ShowPanel(State.Info, false);
-        if (index != 0 && ChuwiProgreso.Visitar(ChuwiDestinos.Code(country)))
+        bool nuevo = false;
+        if (index != 0 && ChuwiProgreso.Visitar(ChuwiDestinos.Code(country), out nuevo))
         {
             int n = ChuwiProgreso.Actual.Estrellas();
             RefreshStars(); StartCoroutine(PopIn(starsRect));
-            SetBubble(n >= ChuwiProgreso.MaxEstrellas ? "¡Increíble! Ya tienes las 5 estrellas." : "¡Ganaste una estrella! Ya tienes " + n + " de 5.", 4.5f);
+            SetBubble(n >= ChuwiProgreso.MaxEstrellas ? "+1 estrella por explorar " + country + ". ¡Ya tienes las 5!"
+                : "+1 estrella por explorar " + country + ". Ya tienes " + n + " de 5.", 4.5f);
             if (travel != null) travel.Greet();
+        }
+        else if (nuevo && ChuwiProgreso.Actual != null)
+        {
+            int f = ChuwiProgreso.Actual.FaltanParaEstrella();
+            StartCoroutine(PopIn(starsRect));
+            if (f > 0) SetBubble("¡Nuevo país explorado! Te falta " + f + (f == 1 ? " país" : " países") + " para tu próxima estrella.", 4.5f);
         }
     }
 
@@ -506,11 +534,12 @@ public sealed class ChuwiUI : MonoBehaviour
         BuildRegister(root.transform);
         BuildRanking(root.transform);
         BuildGuide(root.transform);
+        BuildStarsHelp(root.transform);
         BuildSimulator(root.transform);
         RefreshStars();
     }
 
-    // ---------------- Registro (código y nombre) ----------------
+    // ---------------- Registro (código, nombre y facultad) ----------------
     void BuildRegister(Transform parent)
     {
         var r = Rect("Registro", parent); Stretch(r);
@@ -518,21 +547,157 @@ public sealed class ChuwiUI : MonoBehaviour
         var dim = Img(r, null, new Color(.05f, .08f, .16f, .6f)); Stretch(dim.rectTransform); dim.raycastTarget = true;
         var db = dim.gameObject.AddComponent<Button>(); db.transition = Selectable.Transition.None; db.onClick.AddListener(CloseRegister);
 
-        var card = Rect("Tarjeta", r); Center(card, new Vector2(0, 40), new Vector2(880, 760));
+        regScale = Rect("Escala", r); Center(regScale, Vector2.zero, Vector2.zero);
+        var card = Rect("Tarjeta", regScale); Center(card, new Vector2(0, 20), new Vector2(1500, 820)); regCard = card;
         Shadow(card);
         var bg = Img(card, sRound, White); Stretch(bg.rectTransform); bg.raycastTarget = true;
         var t = Txt(card, "¿Quién explora hoy?", fBlack, 54, Navy, TextAnchor.MiddleCenter);
-        Anchor(t.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -80), new Vector2(-80, 80));
-        var sub = Txt(card, "Escribe tu código y tu nombre. Ganas una estrella por cada 2 países que explores.", fRegular, 29, Muted, TextAnchor.UpperCenter);
-        Anchor(sub.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -170), new Vector2(-120, 90));
+        Anchor(t.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -75), new Vector2(-80, 80));
+        var sub = Txt(card, "Escribe tu código y tu nombre, y elige tu facultad. Chuwi te mostrará primero los programas para tu facultad.", fRegular, 29, Muted, TextAnchor.UpperCenter);
+        Anchor(sub.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -160), new Vector2(-160, 80));
+
+        // Columna izquierda: código y nombre
+        var l1 = Txt(card, "Tus datos", fBold, 30, Navy, TextAnchor.MiddleLeft);
+        Anchor(l1.rectTransform, new Vector2(0, 1), new Vector2(.5f, 1), new Vector2(0, -250), new Vector2(-120, 50));
+        l1.rectTransform.anchoredPosition = new Vector2(10, -250);
         inCode = MakeInput(card, "Código de alumno", InputField.ContentType.Alphanumeric);
-        Anchor((RectTransform)inCode.transform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -300), new Vector2(-120, 110));
+        Anchor((RectTransform)inCode.transform, new Vector2(0, 1), new Vector2(.5f, 1), new Vector2(10, -340), new Vector2(-120, 110));
         inName = MakeInput(card, "Nombre y apellido", InputField.ContentType.Name);
-        Anchor((RectTransform)inName.transform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -430), new Vector2(-120, 110));
+        Anchor((RectTransform)inName.transform, new Vector2(0, 1), new Vector2(.5f, 1), new Vector2(10, -470), new Vector2(-120, 110));
         regError = Txt(card, "", fSemi, 27, Red, TextAnchor.MiddleCenter);
-        Anchor(regError.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -520), new Vector2(-120, 50));
+        Anchor(regError.rectTransform, new Vector2(0, 1), new Vector2(.5f, 1), new Vector2(10, -570), new Vector2(-120, 50));
+
+        // Columna derecha: las 3 facultades
+        var l2 = Txt(card, "Tu facultad", fBold, 30, Navy, TextAnchor.MiddleLeft);
+        Anchor(l2.rectTransform, new Vector2(.5f, 1), new Vector2(1, 1), new Vector2(-10, -250), new Vector2(-120, 50));
+        for (int i = 0; i < ChuwiDestinos.Facultades.Length; i++)
+        {
+            var f = ChuwiDestinos.Facultades[i]; string key = f.key;
+            var ob = Img(card, sRound, Bg); ob.raycastTarget = true; ob.pixelsPerUnitMultiplier = 44f / 30f;
+            Anchor(ob.rectTransform, new Vector2(.5f, 1), new Vector2(1, 1), new Vector2(-10, -335 - i * 112), new Vector2(-120, 100));
+            var dot = Img(ob.rectTransform, sCircle, White);
+            Anchor(dot.rectTransform, new Vector2(1, .5f), new Vector2(1, .5f), new Vector2(-50, 0), new Vector2(44, 44));
+            var tx = Txt(ob.rectTransform, f.nombre, fSemi, 28, Navy, TextAnchor.MiddleLeft);
+            Stretch(tx.rectTransform); tx.rectTransform.offsetMin = new Vector2(30, 0); tx.rectTransform.offsetMax = new Vector2(-90, 0);
+            var b = ob.gameObject.AddComponent<Button>(); b.transition = Selectable.Transition.None; ob.gameObject.AddComponent<ChuwiPress>();
+            b.onClick.AddListener(() => { regFac = key; regError.text = ""; PaintRegFac(); });
+            regFacOpts.Add((ob, tx, dot, key));
+        }
+        PaintRegFac();
+
         var go = BigButton(card, "Empezar", Red, White, iPlane, ConfirmRegister);
-        Anchor(go, new Vector2(.5f, 0), new Vector2(.5f, 0), new Vector2(0, 50), new Vector2(620, 130)); go.pivot = new Vector2(.5f, 0);
+        Anchor(go, new Vector2(.5f, 0), new Vector2(.5f, 0), new Vector2(0, 45), new Vector2(620, 120)); go.pivot = new Vector2(.5f, 0);
+    }
+
+    void PaintRegFac()
+    {
+        foreach (var o in regFacOpts)
+        {
+            bool on = o.key == regFac;
+            o.bg.color = on ? Navy : Bg;
+            o.txt.color = on ? White : Navy;
+            o.dot.sprite = on ? sCircle : sOutline; o.dot.type = on ? Image.Type.Simple : Image.Type.Sliced;
+            o.dot.color = on ? Orange : Line;
+        }
+    }
+
+    // ---------------- ¿Cómo funcionan las estrellas? ----------------
+    void BuildStarsHelp(Transform parent)
+    {
+        var r = Rect("ComoEstrellas", parent); Stretch(r);
+        starsHelp = r.gameObject.AddComponent<CanvasGroup>(); starsHelp.alpha = 0; starsHelp.blocksRaycasts = false; starsHelp.interactable = false;
+        var dim = Img(r, null, new Color(.05f, .08f, .16f, .6f)); Stretch(dim.rectTransform); dim.raycastTarget = true;
+        var db = dim.gameObject.AddComponent<Button>(); db.transition = Selectable.Transition.None; db.onClick.AddListener(CloseStarsHelp);
+
+        starsHelpScale = Rect("Escala", r); Center(starsHelpScale, Vector2.zero, Vector2.zero);
+        var card = Rect("Tarjeta", starsHelpScale); Center(card, new Vector2(0, 10), new Vector2(1400, 860));
+        Shadow(card);
+        var bg = Img(card, sRound, White); Stretch(bg.rectTransform); bg.raycastTarget = true;
+        var badge = Img(card, sCircle, Orange); Anchor(badge.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(50, -45), new Vector2(110, 110));
+        badge.rectTransform.pivot = new Vector2(0, 1);
+        var bi = Img(badge.rectTransform, iStar, White); Center(bi.rectTransform, Vector2.zero, new Vector2(60, 60));
+        var t = Txt(card, "¿Cómo funcionan las estrellas?", fBlack, 48, Navy, TextAnchor.MiddleLeft);
+        Anchor(t.rectTransform, new Vector2(0, 1), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+        t.rectTransform.offsetMin = new Vector2(185, -112); t.rectTransform.offsetMax = new Vector2(-150, -45);
+        var st = Txt(card, "Gana estrellas explorando países con Chuwi. Se guardan con tu código en este dispositivo.", fRegular, 27, Muted, TextAnchor.MiddleLeft);
+        Anchor(st.rectTransform, new Vector2(0, 1), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+        st.rectTransform.offsetMin = new Vector2(185, -165); st.rectTransform.offsetMax = new Vector2(-150, -112);
+        var close = RoundIconButton(card, iClose, Bg, CloseStarsHelp, Navy);
+        Anchor((RectTransform)close.transform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-40, -45), new Vector2(100, 100));
+        ((RectTransform)close.transform).pivot = new Vector2(1, 1);
+
+        // 3 pasos
+        string[,] pasos =
+        {
+            { "1", "Explora un país", "Viaja con Chuwi a un pin del mapa o abre la ficha de un país." },
+            { "2", "Cada " + ChuwiProgreso.PaisesPorEstrella + " países = 1 estrella", "Cuentan los países distintos que exploras. Puedes juntar hasta " + ChuwiProgreso.MaxEstrellas + " estrellas." },
+            { "3", "Destácate", "Con " + ChuwiProgreso.MinDestacado + " estrellas o más entras a Exploradores destacados." },
+        };
+        Color[] cols = { Navy, Orange, Red };
+        for (int i = 0; i < 3; i++)
+        {
+            var p = Img(card, sRound, Bg); p.pixelsPerUnitMultiplier = 44f / 30f;
+            Anchor(p.rectTransform, new Vector2(i / 3f, 1), new Vector2((i + 1) / 3f, 1), new Vector2(0, -350), Vector2.zero);
+            p.rectTransform.offsetMin = new Vector2(i == 0 ? 50 : 12, -440); p.rectTransform.offsetMax = new Vector2(i == 2 ? -50 : -12, -200);
+            var n = Img(p.rectTransform, sCircle, cols[i]);
+            Anchor(n.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(28, -26), new Vector2(64, 64)); n.rectTransform.pivot = new Vector2(0, 1);
+            var nt = Txt(n.rectTransform, pasos[i, 0], fBlack, 32, White, TextAnchor.MiddleCenter); Stretch(nt.rectTransform);
+            var pt = Txt(p.rectTransform, pasos[i, 1], fBold, 29, Navy, TextAnchor.MiddleLeft);
+            Anchor(pt.rectTransform, new Vector2(0, 1), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+            pt.rectTransform.offsetMin = new Vector2(108, -92); pt.rectTransform.offsetMax = new Vector2(-20, -22);
+            var pd = Txt(p.rectTransform, pasos[i, 2], fRegular, 25, Muted, TextAnchor.UpperLeft);
+            Anchor(pd.rectTransform, new Vector2(0, 0), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+            pd.rectTransform.offsetMin = new Vector2(28, 16); pd.rectTransform.offsetMax = new Vector2(-24, -104);
+        }
+
+        // Tu progreso
+        var prog = Img(card, sRound, Cream); prog.pixelsPerUnitMultiplier = 44f / 30f;
+        Anchor(prog.rectTransform, new Vector2(0, 1), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+        prog.rectTransform.offsetMin = new Vector2(50, -670); prog.rectTransform.offsetMax = new Vector2(-50, -460);
+        var pl = Txt(prog.rectTransform, "Tu progreso", fBold, 30, Orange, TextAnchor.MiddleLeft);
+        Anchor(pl.rectTransform, new Vector2(0, 1), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+        pl.rectTransform.offsetMin = new Vector2(32, -70); pl.rectTransform.offsetMax = new Vector2(-32, -20);
+        for (int i = 0; i < starsHelpImgs.Length; i++)
+        {
+            starsHelpImgs[i] = Img(prog.rectTransform, iStar, Line);
+            Anchor(starsHelpImgs[i].rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-50 - (starsHelpImgs.Length - 1 - i) * 62, -46), new Vector2(54, 54));
+        }
+        starsHelpCount = Txt(prog.rectTransform, "", fSemi, 27, Navy, TextAnchor.MiddleLeft);
+        Anchor(starsHelpCount.rectTransform, new Vector2(0, 1), new Vector2(1, 1), Vector2.zero, Vector2.zero);
+        starsHelpCount.rectTransform.offsetMin = new Vector2(32, -118); starsHelpCount.rectTransform.offsetMax = new Vector2(-32, -74);
+        var track = Img(prog.rectTransform, sRound, White); track.pixelsPerUnitMultiplier = 44f / 12f;
+        Anchor(track.rectTransform, new Vector2(0, 0), new Vector2(.62f, 0), new Vector2(0, 0), Vector2.zero);
+        track.rectTransform.offsetMin = new Vector2(32, 30); track.rectTransform.offsetMax = new Vector2(0, 54);
+        starsHelpBar = Img(track.rectTransform, sRound, Orange).rectTransform; starsHelpBar.GetComponent<Image>().pixelsPerUnitMultiplier = 44f / 12f;
+        starsHelpBar.anchorMin = Vector2.zero; starsHelpBar.anchorMax = new Vector2(.05f, 1); starsHelpBar.offsetMin = starsHelpBar.offsetMax = Vector2.zero;
+        starsHelpNext = Txt(prog.rectTransform, "", fRegular, 25, Muted, TextAnchor.MiddleLeft);
+        Anchor(starsHelpNext.rectTransform, new Vector2(.62f, 0), new Vector2(1, 0), Vector2.zero, Vector2.zero);
+        starsHelpNext.rectTransform.offsetMin = new Vector2(24, 14); starsHelpNext.rectTransform.offsetMax = new Vector2(-32, 70);
+
+        var ok = BigButton(card, "¡Entendido!", Red, White, iStar, CloseStarsHelp);
+        Anchor(ok, new Vector2(.5f, 0), new Vector2(.5f, 0), new Vector2(0, 45), new Vector2(560, 120)); ok.pivot = new Vector2(.5f, 0);
+    }
+
+    void OpenStarsHelp(bool primeraVez)
+    {
+        var a = ChuwiProgreso.Actual;
+        int n = a != null ? a.Estrellas() : 0, paises = a != null ? a.paises.Count : 0;
+        for (int i = 0; i < starsHelpImgs.Length; i++) starsHelpImgs[i].color = i < n ? Orange : Line;
+        if (a == null) starsHelpCount.text = "Regístrate con tu código para guardar tus estrellas.";
+        else starsHelpCount.text = paises + (paises == 1 ? " país explorado" : " países explorados") + " · " + n + " de " + ChuwiProgreso.MaxEstrellas + " estrellas";
+        int falta = a != null ? a.FaltanParaEstrella() : ChuwiProgreso.PaisesPorEstrella;
+        float k = n >= ChuwiProgreso.MaxEstrellas ? 1f : (ChuwiProgreso.PaisesPorEstrella - falta) / (float)ChuwiProgreso.PaisesPorEstrella;
+        starsHelpBar.anchorMax = new Vector2(Mathf.Lerp(.05f, 1, k), 1);
+        starsHelpNext.text = n >= ChuwiProgreso.MaxEstrellas ? "¡Tienes todas las estrellas!"
+            : "Te falta " + falta + (falta == 1 ? " país" : " países") + " para la próxima estrella";
+        starsHelp.alpha = 1; starsHelp.blocksRaycasts = true; starsHelp.interactable = true;
+        StartCoroutine(PopIn((RectTransform)starsHelpScale.GetChild(0)));
+    }
+
+    void CloseStarsHelp()
+    {
+        starsHelp.alpha = 0; starsHelp.blocksRaycasts = false; starsHelp.interactable = false;
+        ChuwiProgreso.MarcarVioEstrellas();
     }
 
     InputField MakeInput(RectTransform parent, string placeholder, InputField.ContentType type)
@@ -609,7 +774,8 @@ public sealed class ChuwiUI : MonoBehaviour
         col.GetComponent<LayoutElement>().flexibleWidth = 1;
         var v = col.GetComponent<VerticalLayoutGroup>(); v.spacing = 2; v.childControlWidth = true; v.childControlHeight = true; v.childForceExpandHeight = false;
         Txt((RectTransform)col.transform, a.nombre, fBold, 32, Navy, TextAnchor.UpperLeft);
-        Txt((RectTransform)col.transform, "Código " + a.codigo + " · " + a.paises.Count + (a.paises.Count == 1 ? " país" : " países"), fRegular, 25, Muted, TextAnchor.UpperLeft);
+        string fac = ChuwiDestinos.GetFacultad(a.facultad) != null ? " · " + ChuwiDestinos.NombreCorto(a.facultad) : "";
+        Txt((RectTransform)col.transform, "Código " + a.codigo + fac + " · " + a.paises.Count + (a.paises.Count == 1 ? " país" : " países"), fRegular, 25, Muted, TextAnchor.UpperLeft);
 
         var stars = new GameObject("Estrellas", typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
         stars.transform.SetParent(go.transform, false);
@@ -757,11 +923,17 @@ public sealed class ChuwiUI : MonoBehaviour
         starsRect.pivot = new Vector2(0, .5f);
         Shadow(starsRect);
         var sb = Img(starsRect, sRound, White); Stretch(sb.rectTransform); sb.pixelsPerUnitMultiplier = 44f / 60f;
+        sb.raycastTarget = true;
+        var sbb = sb.gameObject.AddComponent<Button>(); sbb.transition = Selectable.Transition.None;
+        sbb.onClick.AddListener(() => OpenStarsHelp(false)); // tocar las estrellas explica cómo se ganan
         for (int i = 0; i < starImgs.Length; i++)
         {
             starImgs[i] = Img(starsRect, iStar, Line);
             Anchor(starImgs[i].rectTransform, new Vector2(0, .5f), new Vector2(0, .5f), new Vector2(57 + i * 54, 0), new Vector2(50, 50));
         }
+        var q = Img(starsRect, sCircle, Navy);
+        Anchor(q.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(8, 8), new Vector2(46, 46));
+        var qt = Txt(q.rectTransform, "?", fBlack, 28, White, TextAnchor.MiddleCenter); Stretch(qt.rectTransform);
         var rankBtn = RoundIconButton(r, iStar, Navy, OpenRanking);
         Anchor((RectTransform)rankBtn.transform, new Vector2(1, .5f), new Vector2(1, .5f), new Vector2(-290, 0), new Vector2(120, 120));
         ((RectTransform)rankBtn.transform).pivot = new Vector2(1, .5f);
@@ -771,7 +943,7 @@ public sealed class ChuwiUI : MonoBehaviour
         var home = RoundIconButton(r, iClose, Navy, () =>
         {
             StopDanceMusic(); StopAnthem(.3f);
-            ChuwiProgreso.CerrarSesion(); RefreshStars();
+            ChuwiProgreso.CerrarSesion(); RefreshStars(); facFilter = "";
             state = State.Welcome; welcome.alpha = 1; welcome.blocksRaycasts = true; welcome.interactable = true;
         });
         Anchor((RectTransform)home.transform, new Vector2(1, .5f), new Vector2(1, .5f), new Vector2(-10, 0), new Vector2(120, 120));
@@ -890,6 +1062,8 @@ public sealed class ChuwiUI : MonoBehaviour
     void AskInfo()
     {
         string c = infoCountry;
+        ItemView sel;
+        if (itemSelected.TryGetValue(infoContent, out sel) && sel != null) c += " - " + sel.title;
         string subject = Uri.EscapeDataString("Chuwi AR - Información sobre " + c);
         Application.OpenURL("mailto:" + ChuwiDestinos.Contacto + "?subject=" + subject);
     }
@@ -1275,6 +1449,7 @@ public sealed class ChuwiUI : MonoBehaviour
     void FillSection(RectTransform content, string intro, ChuwiDestinos.Section sec)
     {
         for (int i = content.childCount - 1; i >= 0; i--) Destroy(content.GetChild(i).gameObject);
+        itemViews[content] = new List<ItemView>(); itemSelected[content] = null;
         if (!string.IsNullOrEmpty(intro)) AddParagraph(content, intro, fRegular, 30, Navy);
         if (sec == null) return;
         if (!string.IsNullOrEmpty(sec.lead))
@@ -1282,7 +1457,37 @@ public sealed class ChuwiUI : MonoBehaviour
             var lc = NewCard(content, Hex("EAF0FB"));
             Txt(lc, sec.lead, fSemi, 26, Navy, TextAnchor.UpperLeft);
         }
-        foreach (var it in sec.items) AddItemCard(content, it, sec.name);
+        if (ChuwiDestinos.EsSeccionDePrograma(sec.name) && sec.items.Count > 0)
+        {
+            // Programas ordenados por facultad: primero los de la facultad elegida y luego los que aplican a todas.
+            AddFacultyFilter(content, intro, sec);
+            var todas = sec.items.FindAll(x => string.IsNullOrEmpty(x.fac));
+            if (!string.IsNullOrEmpty(facFilter))
+            {
+                var propios = sec.items.FindAll(x => x.fac == facFilter);
+                bool esMia = ChuwiProgreso.Actual != null && ChuwiProgreso.Actual.facultad == facFilter;
+                AddGroupHeader(content, (esMia ? "Para tu facultad · " : "Solo para ") + ChuwiDestinos.NombreCorto(facFilter), propios.Count);
+                if (propios.Count == 0)
+                    AddParagraph(content, "En esta sección no hay programas exclusivos de esta facultad. Puedes postular a los que son para todas las facultades.", fRegular, 25, Muted);
+                foreach (var it in propios) AddItemCard(content, it, sec.name);
+            }
+            else
+            {
+                foreach (var f in ChuwiDestinos.Facultades)
+                {
+                    var propios = sec.items.FindAll(x => x.fac == f.key);
+                    if (propios.Count == 0) continue;
+                    AddGroupHeader(content, "Solo para " + f.corto, propios.Count);
+                    foreach (var it in propios) AddItemCard(content, it, sec.name);
+                }
+            }
+            if (todas.Count > 0)
+            {
+                AddGroupHeader(content, ChuwiDestinos.TodasLasFacultades, todas.Count);
+                foreach (var it in todas) AddItemCard(content, it, sec.name);
+            }
+        }
+        else foreach (var it in sec.items) AddItemCard(content, it, sec.name);
         if (!string.IsNullOrEmpty(sec.note))
         {
             var card = NewCard(content, Cream);
@@ -1290,6 +1495,168 @@ public sealed class ChuwiUI : MonoBehaviour
             var t2 = Txt(card, sec.note, fRegular, 27, Navy, TextAnchor.UpperLeft); FlowChild(t2, -1);
         }
         AddParagraph(content, ChuwiDestinos.Fuente, fRegular, 22, Muted);
+    }
+
+    // Filtro por facultad (solo las 3 facultades de pregrado + "Todas")
+    void AddFacultyFilter(RectTransform content, string intro, ChuwiDestinos.Section sec)
+    {
+        var box = new GameObject("FiltroFacultad", typeof(RectTransform), typeof(VerticalLayoutGroup));
+        box.transform.SetParent(content, false);
+        var v = box.GetComponent<VerticalLayoutGroup>(); v.spacing = 10; v.padding = new RectOffset(0, 0, 4, 4);
+        v.childControlWidth = true; v.childControlHeight = true; v.childForceExpandHeight = false; v.childForceExpandWidth = true;
+        Txt((RectTransform)box.transform, "Filtrar por facultad", fBold, 24, Muted, TextAnchor.MiddleLeft);
+        var keys = new List<string> { "" }; foreach (var f in ChuwiDestinos.Facultades) keys.Add(f.key);
+        RectTransform row = null;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (i % 2 == 0)
+            {
+                var rg = new GameObject("Fila", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+                rg.transform.SetParent(box.transform, false); row = (RectTransform)rg.transform;
+                var h = rg.GetComponent<HorizontalLayoutGroup>(); h.spacing = 10;
+                h.childControlWidth = true; h.childControlHeight = true; h.childForceExpandWidth = true; h.childForceExpandHeight = false;
+            }
+            string key = keys[i];
+            bool on = key == facFilter;
+            bool mia = ChuwiProgreso.Actual != null && ChuwiProgreso.Actual.facultad == key && key != "";
+            string label = key == "" ? ChuwiDestinos.TodasLasFacultades : ChuwiDestinos.NombreCorto(key) + (mia ? " (tú)" : "");
+            var go = new GameObject("Chip " + label, typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
+            go.transform.SetParent(row, false);
+            var img = go.GetComponent<Image>(); img.sprite = on ? sRound : sOutline; img.type = Image.Type.Sliced; img.pixelsPerUnitMultiplier = 44f / 34f;
+            img.color = on ? Navy : Line;
+            var le = go.GetComponent<LayoutElement>(); le.preferredHeight = 68; le.minHeight = 68; le.flexibleWidth = 1; le.preferredWidth = 10;
+            var txt = Txt((RectTransform)go.transform, label, fSemi, 25, on ? White : Navy, TextAnchor.MiddleCenter); Stretch(txt.rectTransform);
+            txt.rectTransform.offsetMin = new Vector2(10, 0); txt.rectTransform.offsetMax = new Vector2(-10, 0);
+            txt.resizeTextForBestFit = true; txt.resizeTextMinSize = 18; txt.resizeTextMaxSize = 25;
+            var b = go.GetComponent<Button>(); b.transition = Selectable.Transition.None; go.AddComponent<ChuwiPress>();
+            b.onClick.AddListener(() => { if (facFilter == key) return; facFilter = key; FillSection(content, intro, sec); });
+        }
+    }
+
+    void AddGroupHeader(RectTransform content, string title, int count)
+    {
+        var go = new GameObject("Grupo " + title, typeof(RectTransform), typeof(HorizontalLayoutGroup));
+        go.transform.SetParent(content, false);
+        var h = go.GetComponent<HorizontalLayoutGroup>(); h.spacing = 14; h.padding = new RectOffset(4, 4, 14, 0);
+        h.childAlignment = TextAnchor.MiddleLeft; h.childControlWidth = true; h.childControlHeight = true; h.childForceExpandWidth = false; h.childForceExpandHeight = false;
+        var bar = Img((RectTransform)go.transform, sRound, Red); bar.pixelsPerUnitMultiplier = 44f / 4f;
+        var ble = bar.gameObject.AddComponent<LayoutElement>(); ble.preferredWidth = 8; ble.preferredHeight = 40;
+        var t = Txt((RectTransform)go.transform, title.ToUpperInvariant(), fBold, 25, Navy, TextAnchor.MiddleLeft);
+        t.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
+        Txt((RectTransform)go.transform, count + (count == 1 ? " programa" : " programas"), fRegular, 23, Muted, TextAnchor.MiddleRight);
+    }
+
+    // Color fuerte de cada tipo de programa (se usa en el ícono y al seleccionar la tarjeta)
+    static Color ColorDeSeccion(string section)
+    {
+        switch (section)
+        {
+            case "Intercambio": return CIntercambio;
+            case "Doble grado": return Red;
+            case "Becas": return Orange;
+            case "Maestría": return CMaestria;
+            case "Cursos cortos": return CCortos;
+            case "Contacto": return Navy;
+            default: return Red;
+        }
+    }
+
+    void AddItemCard(RectTransform content, ChuwiDestinos.Item it, string section)
+    {
+        bool programa = ChuwiDestinos.EsSeccionDePrograma(section);
+        var go = new GameObject("Item", typeof(RectTransform), typeof(Image), typeof(HorizontalLayoutGroup), typeof(CanvasGroup));
+        go.transform.SetParent(content, false);
+        var img = go.GetComponent<Image>(); img.sprite = sRound; img.type = Image.Type.Sliced; img.color = it.warn ? Cream : Bg; img.pixelsPerUnitMultiplier = 44f / 28f;
+        var h = go.GetComponent<HorizontalLayoutGroup>(); h.padding = new RectOffset(24, 28, 22, 22); h.spacing = 22;
+        h.childAlignment = TextAnchor.MiddleLeft; h.childControlWidth = true; h.childControlHeight = true; h.childForceExpandWidth = false; h.childForceExpandHeight = false;
+
+        bool contact = section == "Contacto", beca = section == "Becas";
+        Color strong = it.warn ? Orange : ColorDeSeccion(section);
+        var icon = Img((RectTransform)go.transform, sCircle, strong);
+        var ile = icon.gameObject.AddComponent<LayoutElement>(); ile.preferredWidth = 76; ile.preferredHeight = 76; ile.minWidth = 76;
+        var ii = Img(icon.rectTransform, contact ? iMail : beca ? iStar : iPin, White);
+        Center(ii.rectTransform, Vector2.zero, new Vector2(42, 42));
+
+        var col = new GameObject("Textos", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(LayoutElement));
+        col.transform.SetParent(go.transform, false);
+        col.GetComponent<LayoutElement>().flexibleWidth = 1;
+        var v = col.GetComponent<VerticalLayoutGroup>(); v.spacing = 2; v.childControlWidth = true; v.childControlHeight = true; v.childForceExpandHeight = false;
+        var view = new ItemView { rt = (RectTransform)go.transform, cg = go.GetComponent<CanvasGroup>(), bg = img, circle = icon, icon = ii, baseBg = img.color, strong = strong, title = it.title };
+        var tt = Txt((RectTransform)col.transform, it.title, fSemi, 30, Navy, TextAnchor.UpperLeft); view.texts.Add((tt, Navy));
+        if (!string.IsNullOrEmpty(it.detail))
+        {
+            if (it.warn)
+            {
+                int k = it.detail.LastIndexOf('\n');
+                if (k > 0) { var d1 = Txt((RectTransform)col.transform, it.detail.Substring(0, k), fRegular, 25, Muted, TextAnchor.UpperLeft); view.texts.Add((d1, Muted)); }
+                var d2 = Txt((RectTransform)col.transform, k > 0 ? it.detail.Substring(k + 1) : it.detail, fSemi, 24, RedDark, TextAnchor.UpperLeft); view.texts.Add((d2, RedDark));
+            }
+            else { var d = Txt((RectTransform)col.transform, it.detail, fRegular, 25, Muted, TextAnchor.UpperLeft); view.texts.Add((d, Muted)); }
+        }
+        if (!programa) return;
+
+        // Etiqueta con la facultad a la que aplica
+        var tagRow = new GameObject("Etiqueta", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+        tagRow.transform.SetParent(col.transform, false);
+        var th = tagRow.GetComponent<HorizontalLayoutGroup>(); th.padding = new RectOffset(0, 0, 8, 0);
+        th.childAlignment = TextAnchor.MiddleLeft; th.childControlWidth = true; th.childControlHeight = true; th.childForceExpandWidth = false; th.childForceExpandHeight = false;
+        var tag = new GameObject("Pill", typeof(RectTransform), typeof(Image), typeof(HorizontalLayoutGroup));
+        tag.transform.SetParent(tagRow.transform, false);
+        var tagImg = tag.GetComponent<Image>(); tagImg.sprite = sRound; tagImg.type = Image.Type.Sliced; tagImg.color = TagBg; tagImg.pixelsPerUnitMultiplier = 44f / 20f;
+        var tgh = tag.GetComponent<HorizontalLayoutGroup>(); tgh.padding = new RectOffset(18, 18, 6, 6);
+        tgh.childControlWidth = true; tgh.childControlHeight = true; tgh.childForceExpandWidth = false; tgh.childForceExpandHeight = false;
+        var tagTxt = Txt((RectTransform)tag.transform, string.IsNullOrEmpty(it.fac) ? ChuwiDestinos.TodasLasFacultades : ChuwiDestinos.NombreCorto(it.fac), fSemi, 21, Navy, TextAnchor.MiddleCenter);
+        tagTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
+        view.tagBg = tagImg; view.tagTxt = tagTxt;
+
+        // Borde brillante (solo cuando está seleccionada)
+        var border = Img(view.rt, sOutline, Color.white);
+        var ble = border.gameObject.AddComponent<LayoutElement>(); ble.ignoreLayout = true;
+        Stretch(border.rectTransform); border.rectTransform.offsetMin = new Vector2(-5, -5); border.rectTransform.offsetMax = new Vector2(5, 5);
+        border.pixelsPerUnitMultiplier = 44f / 30f; border.enabled = false; view.border = border;
+
+        img.raycastTarget = true;
+        var b = go.AddComponent<Button>(); b.transition = Selectable.Transition.None;
+        b.onClick.AddListener(() => SelectItem(content, view));
+        itemViews[content].Add(view);
+    }
+
+    // Tocar una beca o programa: toma el color fuerte de su tipo, con borde y un poco más grande; las demás se atenúan.
+    void SelectItem(RectTransform content, ItemView v)
+    {
+        ItemView cur; itemSelected.TryGetValue(content, out cur);
+        var sel = cur == v ? null : v;
+        itemSelected[content] = sel;
+        List<ItemView> list;
+        if (!itemViews.TryGetValue(content, out list)) return;
+        foreach (var x in list)
+        {
+            bool on = x == sel, dim = sel != null && !on;
+            x.bg.color = on ? x.strong : x.baseBg;
+            foreach (var t in x.texts) t.t.color = on ? (t.t == x.texts[0].t ? White : new Color(1, 1, 1, .92f)) : t.c;
+            x.circle.color = on ? White : x.strong;
+            x.icon.color = on ? x.strong : White;
+            if (x.tagBg != null) { x.tagBg.color = on ? new Color(1, 1, 1, .25f) : TagBg; x.tagTxt.color = on ? White : Navy; }
+            x.border.enabled = on;
+            x.border.color = on ? Color.Lerp(x.strong, White, .55f) : White;
+            x.cg.alpha = dim ? .45f : 1f;
+            StartCoroutine(ScaleTo(x.rt, on ? 1.025f : 1f));
+        }
+        if (sel != null && content == infoContent) SetBubble("Elegiste " + sel.title + ". Toca \"Solicitar información\" para preguntar por este programa.", 3.5f);
+    }
+
+    static IEnumerator ScaleTo(RectTransform r, float target)
+    {
+        if (r == null) yield break;
+        float from = r.localScale.x;
+        for (float x = 0; x < .18f; x += Time.unscaledDeltaTime)
+        {
+            if (r == null) yield break;
+            float s = Mathf.Lerp(from, target, 1 - Mathf.Pow(1 - x / .18f, 3));
+            r.localScale = new Vector3(s, s, 1);
+            yield return null;
+        }
+        if (r != null) r.localScale = new Vector3(target, target, 1);
     }
 
     void AddParagraph(RectTransform content, string text, Font f, int size, Color c)
@@ -1305,37 +1672,6 @@ public sealed class ChuwiUI : MonoBehaviour
         var v = go.GetComponent<VerticalLayoutGroup>(); v.padding = new RectOffset(32, 32, 26, 26); v.spacing = 6;
         v.childControlWidth = true; v.childControlHeight = true; v.childForceExpandHeight = false; v.childForceExpandWidth = true;
         return (RectTransform)go.transform;
-    }
-
-    void AddItemCard(RectTransform content, ChuwiDestinos.Item it, string section)
-    {
-        var go = new GameObject("Item", typeof(RectTransform), typeof(Image), typeof(HorizontalLayoutGroup));
-        go.transform.SetParent(content, false);
-        var img = go.GetComponent<Image>(); img.sprite = sRound; img.type = Image.Type.Sliced; img.color = it.warn ? Cream : Bg; img.pixelsPerUnitMultiplier = 44f / 28f;
-        var h = go.GetComponent<HorizontalLayoutGroup>(); h.padding = new RectOffset(24, 28, 22, 22); h.spacing = 22;
-        h.childAlignment = TextAnchor.MiddleLeft; h.childControlWidth = true; h.childControlHeight = true; h.childForceExpandWidth = false; h.childForceExpandHeight = false;
-
-        bool contact = section == "Contacto", beca = section == "Becas";
-        var icon = Img((RectTransform)go.transform, sCircle, it.warn ? Orange : beca ? Orange : contact ? Navy : Red);
-        var ile = icon.gameObject.AddComponent<LayoutElement>(); ile.preferredWidth = 76; ile.preferredHeight = 76; ile.minWidth = 76;
-        var ii = Img(icon.rectTransform, contact ? iMail : beca ? iStar : iPin, White);
-        Center(ii.rectTransform, Vector2.zero, new Vector2(42, 42));
-
-        var col = new GameObject("Textos", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(LayoutElement));
-        col.transform.SetParent(go.transform, false);
-        col.GetComponent<LayoutElement>().flexibleWidth = 1;
-        var v = col.GetComponent<VerticalLayoutGroup>(); v.spacing = 2; v.childControlWidth = true; v.childControlHeight = true; v.childForceExpandHeight = false;
-        Txt((RectTransform)col.transform, it.title, fSemi, 30, Navy, TextAnchor.UpperLeft);
-        if (!string.IsNullOrEmpty(it.detail))
-        {
-            if (it.warn)
-            {
-                int k = it.detail.LastIndexOf('\n');
-                if (k > 0) Txt((RectTransform)col.transform, it.detail.Substring(0, k), fRegular, 25, Muted, TextAnchor.UpperLeft);
-                Txt((RectTransform)col.transform, k > 0 ? it.detail.Substring(k + 1) : it.detail, fSemi, 24, RedDark, TextAnchor.UpperLeft);
-            }
-            else Txt((RectTransform)col.transform, it.detail, fRegular, 25, Muted, TextAnchor.UpperLeft);
-        }
     }
 
     static void FlowChild(Text t, float minH) { if (minH > 0) { var le = t.gameObject.AddComponent<LayoutElement>(); le.minHeight = minH; } }
@@ -1395,6 +1731,8 @@ public sealed class ChuwiUI : MonoBehaviour
             welcomeText.pivot = new Vector2(.5f, 1); welcomeText.sizeDelta = new Vector2(-60, 820); welcomeText.anchoredPosition = new Vector2(0, 30);
         }
         if (peek != null) peek.gameObject.SetActive(!landscape);
+        if (regScale != null) regScale.localScale = Vector3.one * (landscape ? 1f : .68f);
+        if (starsHelpScale != null) starsHelpScale.localScale = Vector3.one * (landscape ? 1f : .74f);
         SizeSheet(false);
     }
 
