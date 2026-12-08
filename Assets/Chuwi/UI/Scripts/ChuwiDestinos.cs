@@ -74,7 +74,8 @@ public static class ChuwiDestinos
     }
 
     // Solo lo confirmado por la Oficina Internacional: Ingeniería -> maestría en Carnegie Mellon,
-    // Derecho -> LLM en la Universidad de Texas en Austin. Todo lo demás queda como "Todas las facultades".
+    // Derecho -> LLM en la Universidad de Texas en Austin; Doble grado -> Ciencias Económicas y Administrativas.
+    // Todo lo demás queda como "Todas las facultades".
     // Para asignar otra facultad a un programa, agrega aquí una regla (texto que aparece en el título o el detalle).
     static void AsignarFacultades(Info info)
     {
@@ -85,6 +86,8 @@ public static class ChuwiDestinos
                 string t = it.title + " " + it.detail;
                 if (t.Contains("Carnegie Mellon")) it.fac = "ING";
                 else if (t.Contains("Texas en Austin") || t.Contains("LLM")) it.fac = "DER";
+                // Doble grado (todos son bachilleres de negocios) y su beca DAAD: Ciencias Económicas y Administrativas (confirmado por Pedro, 08/12/2026)
+                else if (sec.name == "Doble grado" || (sec.name == "Becas" && it.detail.StartsWith("Doble Grado"))) it.fac = "FCEA";
             }
     }
 
