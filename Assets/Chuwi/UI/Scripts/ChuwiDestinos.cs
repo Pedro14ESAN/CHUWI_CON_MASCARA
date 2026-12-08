@@ -11,6 +11,8 @@ public static class ChuwiDestinos
     public sealed class Item
     {
         public string title, detail; public bool warn;
+        /// <summary>Facultad a la que aplica (FCEA, ING, DER). Vacío = todas las facultades.</summary>
+        public string fac = "";
         public Item(string t, string d = "", bool w = false) { title = t; detail = d; warn = w; }
     }
     public sealed class Section
@@ -47,6 +49,47 @@ public static class ChuwiDestinos
     public const string ReqCortos =
         "Constancia de inglés intermedio o avanzado. Son cursos adicionales a la malla y no se convalidan. Puedes hacer hasta dos: uno como alumno y otro como egresado (hasta 2 años después de egresar).";
     public const string Fuente = "Fuente: Programas internacionales ESAN (ue.edu.pe, 19/11/2026) y Guía de Relaciones Internacionales de Pregrado. Confirma detalles en " + Contacto + ".";
+
+    // ------------------------------------------------------------------
+    // Facultades de pregrado de ESAN (el filtro de la app usa solo estas 3)
+    public sealed class Facultad { public string key, nombre, corto; }
+    public static readonly Facultad[] Facultades =
+    {
+        new Facultad { key = "FCEA", nombre = "Facultad de Ciencias Económicas y Administrativas", corto = "Económicas y Adm." },
+        new Facultad { key = "ING",  nombre = "Facultad de Ingeniería",                            corto = "Ingeniería" },
+        new Facultad { key = "DER",  nombre = "Facultad de Derecho y Ciencias Sociales",           corto = "Derecho y Cs. Sociales" },
+    };
+    public const string TodasLasFacultades = "Todas las facultades";
+    public static Facultad GetFacultad(string key)
+    {
+        foreach (var f in Facultades) if (f.key == key) return f;
+        return null;
+    }
+    public static string NombreCorto(string key) { var f = GetFacultad(key); return f != null ? f.corto : TodasLasFacultades; }
+
+    /// <summary>Secciones de programas que se ordenan por facultad (las demás son información general).</summary>
+    public static bool EsSeccionDePrograma(string section)
+    {
+        return section == "Becas" || section == "Doble grado" || section == "Intercambio" || section == "Maestría" || section == "Cursos cortos";
+    }
+
+    // Solo lo confirmado por la Oficina Internacional: Ingeniería -> maestría en Carnegie Mellon,
+    // Derecho -> LLM en la Universidad de Texas en Austin; Doble grado -> Ciencias Económicas y Administrativas.
+    // Todo lo demás queda como "Todas las facultades".
+    // Para asignar otra facultad a un programa, agrega aquí una regla (texto que aparece en el título o el detalle).
+    static void AsignarFacultades(Info info)
+    {
+        if (info == null) return;
+        foreach (var sec in info.sections)
+            foreach (var it in sec.items)
+            {
+                string t = it.title + " " + it.detail;
+                if (t.Contains("Carnegie Mellon")) it.fac = "ING";
+                else if (t.Contains("Texas en Austin") || t.Contains("LLM")) it.fac = "DER";
+                // Doble grado (todos son bachilleres de negocios) y su beca DAAD: Ciencias Económicas y Administrativas (confirmado por Pedro, 08/12/2026)
+                else if (sec.name == "Doble grado" || (sec.name == "Becas" && it.detail.StartsWith("Doble Grado"))) it.fac = "FCEA";
+            }
+    }
 
     static readonly Dictionary<string, Info> data = new Dictionary<string, Info>();
     public static readonly Info Guia = BuildGuia();
@@ -343,6 +386,8 @@ public static class ChuwiDestinos
 
         foreach (var n in new[] { "Alemania", "Francia", "Austria", "Polonia", "Países Bajos" })
             SinPines.Add(new SinPin { country = n, continent = "Europa" });
+        AsignarFacultades(Guia);
+        foreach (var info in data.Values) AsignarFacultades(info);
         return true;
     }
 }
